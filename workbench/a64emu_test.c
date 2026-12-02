@@ -351,6 +351,106 @@ each_instruction(void)
 	CHECK(emu_lines == 4, "%u lines for 2000 SB", emu_lines);
 }
 
+static void
+lse_and_ldapr(void)
+{
+	/* LDADD W9, W8, [X8] (0xb8290108, the dyld instruction) and LDADDA (0xb8a90108) */
+	thread_at(0xb8290108);
+	X(8) = DATA;
+	X(9) = 0x10;
+	poke64(DATA, 0x1122334400000025ull);
+	CHECK(trap() && PC == CODE + 4 && X(8) == 0x25 && peek64(DATA) == 0x1122334400000035ull, "LDADD W9, W8, [X8]");
+
+	/* STADD X4, [X5] (0xf82400bf: Rt=31 stays zero) */
+	thread_at(0xf82400bf);
+	X(4) = 5;
+	X(5) = DATA;
+	poke64(DATA, 100);
+	CHECK(trap() && peek64(DATA) == 105, "STADD");
+
+	/* LDCLRL W1, W2, [X3], LDSETAL X1, X2, [X3], LDEORA W1, W2, [X3], SWPAL X5, X6, [X7] */
+	thread_at(0xb8611062);
+	X(1) = 0x0f;
+	X(3) = DATA;
+	poke64(DATA, 0xff);
+	CHECK(trap() && X(2) == 0xff && (peek64(DATA) & 0xffffffffu) == 0xf0, "LDCLRL");
+
+	thread_at(0xf8e13062);
+	X(1) = 0x100000000ull;
+	X(3) = DATA;
+	poke64(DATA, 0x42);
+	CHECK(trap() && X(2) == 0x42 && peek64(DATA) == 0x100000042ull, "LDSETAL");
+
+	thread_at(0xb8a12062);
+	X(1) = 0x55;
+	X(3) = DATA;
+	poke64(DATA, 0x0f);
+	CHECK(trap() && X(2) == 0x0f && (peek64(DATA) & 0xffffffffu) == 0x5a, "LDEORA");
+
+	thread_at(0xf8e580e6);
+	X(5) = 0xdeadbeefcafebabeull;
+	X(7) = DATA;
+	poke64(DATA, 0x123456789abcdef0ull);
+	CHECK(trap() && X(6) == 0x123456789abcdef0ull && peek64(DATA) == 0xdeadbeefcafebabeull, "SWPAL");
+
+	/* LDSMAX/LDSMIN (signed) vs LDUMAX/LDUMIN (unsigned) */
+	thread_at(0xb8214062);                  /* LDSMAX W1, W2, [X3]: -1 vs 5 -> 5 */
+	X(1) = 5; X(3) = DATA; poke64(DATA, 0xffffffffu);
+	CHECK(trap() && X(2) == 0xffffffffu && (peek64(DATA) & 0xffffffffu) == 5, "LDSMAX");
+
+	thread_at(0xf8215062);                  /* LDSMIN X1, X2, [X3]: -5 vs 2 -> -5 */
+	X(1) = (uint64_t)-5LL; X(3) = DATA; poke64(DATA, 2);
+	CHECK(trap() && X(2) == 2 && peek64(DATA) == (uint64_t)-5LL, "LDSMIN");
+
+	thread_at(0xb8216062);                  /* LDUMAX W1, W2, [X3]: 0xffffffff vs 5 -> 0xffffffff */
+	X(1) = 5; X(3) = DATA; poke64(DATA, 0xffffffffu);
+	CHECK(trap() && X(2) == 0xffffffffu && (peek64(DATA) & 0xffffffffu) == 0xffffffffu, "LDUMAX");
+
+	thread_at(0xf8217062);                  /* LDUMIN X1, X2, [X3]: 10 vs 3 -> 3 */
+	X(1) = 3; X(3) = DATA; poke64(DATA, 10);
+	CHECK(trap() && X(2) == 10 && peek64(DATA) == 3, "LDUMIN");
+
+	/* CAS W1, W2, [X3] (hit and miss) and CASAB W1, W2, [X3] */
+	thread_at(0x88a17c62);
+	X(1) = 0xaaaa; X(2) = 0xbbbb; X(3) = DATA; poke64(DATA, 0xaaaa);
+	CHECK(trap() && X(1) == 0xaaaa && (peek64(DATA) & 0xffffffffu) == 0xbbbb, "CAS hit");
+	thread_at(0x88a17c62);
+	X(1) = 0x1111; X(2) = 0x2222; X(3) = DATA;
+	CHECK(trap() && X(1) == 0xbbbb && (peek64(DATA) & 0xffffffffu) == 0xbbbb, "CAS miss");
+	thread_at(0x08e17c62);                  /* CASAB W1, W2, [X3] */
+	X(1) = 0x5a; X(2) = 0xa5; X(3) = DATA + 1; poke64(DATA, 0x00005a00);
+	CHECK(trap() && X(1) == 0x5a && (peek64(DATA) & 0xffffu) == 0xa500, "CASAB");
+
+	/* CASP 32-bit pair (0x0860fc82) and 64-bit pair (0x4820fc82) */
+	thread_at(0x0860fc82);
+	X(0) = 1; X(1) = 2; X(2) = 3; X(3) = 4; X(4) = DATA;
+	poke64(DATA, 0x0000000200000001ull);
+	CHECK(trap() && X(0) == 1 && X(1) == 2 && peek64(DATA) == 0x0000000400000003ull, "CASPAL 32");
+
+	thread_at(0x4820fc82);
+	X(0) = 10; X(1) = 20; X(2) = 30; X(3) = 40; X(4) = DATA;
+	poke64(DATA, 10); poke64(DATA + 8, 20);
+	CHECK(trap() && X(0) == 10 && X(1) == 20 && peek64(DATA) == 30 && peek64(DATA + 8) == 40, "CASPL 64");
+
+	/* LDAPR X0, [X1] (0xf8bfc020), LDAPRB W0, [SP] (0x38bfc3e0), LDAPRH W2, [X3] (0x78bfc062) */
+	thread_at(0xf8bfc020);
+	X(1) = DATA; poke64(DATA, 0x0102030405060708ull);
+	CHECK(trap() && X(0) == 0x0102030405060708ull, "LDAPR X");
+	thread_at(0x38bfc3e0);
+	poke64(DATA + 0x100, 0xab);
+	CHECK(trap() && X(0) == 0xab, "LDAPRB SP");
+	thread_at(0x78bfc062);
+	X(3) = DATA; poke64(DATA, 0xcdef);
+	CHECK(trap() && X(2) == 0xcdef, "LDAPRH");
+
+	/* unaligned LSE stays undefined; odd CASP register stays undefined */
+	thread_at(0xb8290108);
+	X(8) = DATA + 2;
+	CHECK(!trap() && PC == CODE, "unaligned LDADD left");
+	thread_at(0x4821fc82);                  /* CASPL with Rs=1 (odd) */
+	CHECK(!trap() && PC == CODE, "odd CASP left");
+}
+
 #if defined(__aarch64__)
 /* the processor's FJCVTZS W0, D1 (qemu-aarch64's has JSCVT): the result and Z */
 static uint32_t
@@ -432,6 +532,7 @@ main(int argc, char **argv)
 		{ "acquire_load_whole", acquire_load_whole }, { "ldraa_load_whole", ldraa_load_whole },
 		{ "release_store_whole", release_store_whole }, { "unaligned_and_bad", unaligned_and_bad },
 		{ "pac_unallocated_left", pac_unallocated_left }, { "each_instruction", each_instruction },
+		{ "lse_and_ldapr", lse_and_ldapr },
 #if defined(__aarch64__)
 		{ "against_the_processor", against_the_processor },
 #endif
