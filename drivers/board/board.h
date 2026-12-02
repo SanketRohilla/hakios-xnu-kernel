@@ -289,6 +289,7 @@ struct hakios_board {
 		const char *io_supply, *analog_supply;  /* regulators by their names in RPMh's command database; NULL: not
 		                                 * this driver's to switch (always on, or switched by the pin above) */
 		uint16_t analog_mv;             /* what the analog supply is asked for, in millivolts; 0 without one */
+		uint32_t analog_tlmm;           /* TLMM tile base for analog_enable on tiled TLMM; 0: pins.tlmm */
 		uint32_t max_x, max_y;          /* the largest coordinates the controller reports */
 	} touch_i2c;
 

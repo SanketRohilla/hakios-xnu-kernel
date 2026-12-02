@@ -146,7 +146,7 @@ BOARD_SCHEMA = {
     'touch_i2c': {'sda': (int, True), 'scl': (int, True), 'interrupt': (int, True), 'reset': (int, True),
                   'address': (int, True), 'contacts': (int, True), 'coordinates': ([int], True),
                   'io_supply': (str, False), 'analog_supply': (str, False), 'analog_millivolts': (int, False),
-                  'analog_enable': (int, False)},
+                  'analog_enable': (int, False), 'analog_tlmm': (int, False)},
     'bluetooth': {'serial_engine': (int, True), 'wrapper': (int, True), 'clocks': ([int], True),
                   'clock_source': (int, True), 'vote_register': (int, True), 'votes': ([int], True),
                   'uart_pins': ([int], True), 'uart_function': (int, True), 'enable_ppid': (int, True),
@@ -748,6 +748,11 @@ def load(problems=None):
             if len(wired['coordinates']) != 2 or any(not 0 < most <= FT5X06_COORDINATE_MAX for most in wired['coordinates']):
                 problems.add(f'{rel} [touch_i2c]', 'coordinates are the largest x and y the controller reports: two numbers, '
                              f'1 to {FT5X06_COORDINATE_MAX} (a report has 12 bits for each)')
+            if wired.get('analog_tlmm', 0):
+                if 'analog_enable' not in wired:
+                    problems.add(f'{rel} [touch_i2c]', 'analog_tlmm is for analog_enable')
+                elif wired['analog_tlmm'] & 0xfff:
+                    problems.add(f'{rel} [touch_i2c]', 'analog_tlmm must be a page-aligned TLMM tile base address')
             if ('analog_supply' in wired) != ('analog_millivolts' in wired) or \
                     not FT5X06_ANALOG_MV[0] <= wired.get('analog_millivolts', FT5X06_ANALOG_MV[0]) <= FT5X06_ANALOG_MV[1]:
                 problems.add(f'{rel} [touch_i2c]', 'analog_supply and analog_millivolts go together: the regulator\'s name in RPMh and '
@@ -1122,11 +1127,12 @@ def table_text(socs, boards):
         wired = board.get('touch_i2c')
         if wired:
             supplies = ''.join(f' .{key} = {c_string(wired[key])},' for key in ('io_supply', 'analog_supply') if key in wired)
+            tlmm_tile = f' .analog_tlmm = {wired["analog_tlmm"]:#010x},' if wired.get('analog_tlmm') else ''
             out += [
                 '\t\t.touch_i2c = {',
                 f'\t\t\t.sda = {wired["sda"]}, .scl = {wired["scl"]}, .interrupt = {wired["interrupt"]}, .reset = {wired["reset"]},',
                 f'\t\t\t.address = {wired["address"]:#04x}, .contacts = {wired["contacts"]}, '
-                f'.analog_enable = {wired.get("analog_enable", -1)},',
+                f'.analog_enable = {wired.get("analog_enable", -1)},{tlmm_tile}',
                 f'\t\t\t{supplies.strip() + " " if supplies else ""}.analog_mv = {wired.get("analog_millivolts", 0)},',
                 f'\t\t\t.max_x = {wired["coordinates"][0]}, .max_y = {wired["coordinates"][1]},',
                 '\t\t},',

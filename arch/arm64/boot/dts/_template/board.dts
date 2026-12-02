@@ -125,6 +125,7 @@
 		// analog-supply = "ldoa17";    // optional: its analog supply (vdd-supply) the same way, with what it is asked for:
 		// analog-millivolts = <3008>;  // ... the regulator's voltage in the device tree, 2600 to 3600
 		// analog-enable = <78>;        // optional: a GPIO that switches its analog supply on, high
+		// analog-tlmm = <0x00d00000>;  // optional: TLMM tile base for analog-enable when tiled TLMM puts it outside pins { }
 	// };
 
 	// The microphones' codec, for the feature "mic-wcd938x": a WCD938x on the SoC's SoundWire.

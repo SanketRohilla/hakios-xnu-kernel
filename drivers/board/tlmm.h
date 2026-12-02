@@ -20,8 +20,11 @@
 #endif
 
 #define TLMM_SIZE               0x100000UL      /* 256 pins of 0x1000 each */
-#define GPIO_CFG(n)             ((HAKIOS_TLMM) + 0x1000UL * (n))        /* [1:0] pull, [5:2] function, [8:6] drive, [9] output */
-#define GPIO_IO(n)              ((HAKIOS_TLMM) + 0x1000UL * (n) + 4)    /* bit 0 in, bit 1 out */
+#ifndef HAKIOS_TLMM_AT
+#define HAKIOS_TLMM_AT(n)       (HAKIOS_TLMM)
+#endif
+#define GPIO_CFG(n)             ((HAKIOS_TLMM_AT(n)) + 0x1000UL * (n))        /* [1:0] pull, [5:2] function, [8:6] drive, [9] output */
+#define GPIO_IO(n)              ((HAKIOS_TLMM_AT(n)) + 0x1000UL * (n) + 4)    /* bit 0 in, bit 1 out */
 #define PULL_NONE               0
 #define PULL_DOWN               1
 #define PULL_KEEPER             2

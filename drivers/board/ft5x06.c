@@ -78,7 +78,7 @@
 #include "log.h"
 #include "ft5x06_report.h"
 
-static vm_offset_t tlmm, rsc, cmd_db;
+static vm_offset_t tlmm, analog_tlmm, rsc, cmd_db;
 
 /*
  * The thread and the run's end (hakios_ft5x06_quiesce()): the thread holds `busy' around everything it does with the
@@ -124,6 +124,8 @@ ft5x06_wait_us(uint32_t us)
 
 #define TLMM_PHYS               (hakios_board()->pins.tlmm)     /* the SoC file's pins { } */
 #define HAKIOS_TLMM             tlmm
+#define HAKIOS_TLMM_AT(n)       ((hakios_board()->touch_i2c.analog_enable >= 0 && \
+    (unsigned)(n) == (unsigned)hakios_board()->touch_i2c.analog_enable && analog_tlmm != 0) ? analog_tlmm : tlmm)
 #include "tlmm.h"                    /* a pin's two registers, and the four things done with them */
 
 /* which pins, and where on the bus: the board's touch-i2c { } */
@@ -694,6 +696,9 @@ poll_once(unsigned tick)
 		heard(now);
 		seen.reports++;
 		report(&frame);
+	} else if (got && status == 0xff && !pending && !down) {
+		/* FT5452 / FT3518 leaves TD_STATUS at 0xff while idle after reset until a touch arrives. */
+		trouble.failures = 0;
 	} else {
 		seen.bad++;
 		seen.reads_failed += !got;
@@ -740,7 +745,10 @@ ft5x06_thread(__unused void *parameter, __unused wait_result_t result)
 	enum bring_up made;
 
 	tlmm = ml_io_map(TLMM_PHYS, TLMM_SIZE);
-	if (tlmm == 0) {
+	if (HAS_AVDD && WIRED->analog_tlmm != 0) {
+		analog_tlmm = ml_io_map(WIRED->analog_tlmm, TLMM_SIZE);
+	}
+	if (tlmm == 0 || (HAS_AVDD && WIRED->analog_tlmm != 0 && analog_tlmm == 0)) {
 		say("ft5x06: the pins could not be mapped\n");
 		thread_terminate(current_thread());
 		return;
