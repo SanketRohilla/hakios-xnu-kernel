@@ -15,6 +15,7 @@
 #define USB_CHUNK    (1024 * 1024)
 
 static usb_device_protocol *USB;
+static void **usbfn_proto;
 static int download_to_ramdisk;     /* set by "oem ramdisk" for the one download that follows */
 static int download_ramdisk_append; /* ... "oem ramdisk append": after what is there (an image over 4 GB, in pieces) */
 static uint8_t *usb_rx_buf, *usb_tx_buf;
@@ -93,6 +94,7 @@ usb_start(void)
 			print("usb: diag cfg=%x start=%x toggle=%x usbfn=%x\n",
 			    (uint64_t)cfg_s, (uint64_t)sc_s, (uint64_t)tg_s, (uint64_t)fn_s);
 		}
+		usbfn_proto = usbfn;
 	}
 	set.device_descriptor = usb_dev_desc;
 	set.descriptors = &cfg;
@@ -127,13 +129,14 @@ usb_wait(uint8_t endpoint)
 	/* static: a long transfer is many short waits, and the watchdog must be fed across them */
 	static uint64_t last_pet;
 	uint64_t freq = READ_SYSREG(CNTFRQ_EL0), began = READ_SYSREG(CNTVCT_EL0);
+	int warned = 0;
 
 	for (;;) {
 		uint32_t msg = UsbDeviceEventNoEvent;
 		uint64_t size = 0;
 		usb_device_event_data data;
 
-		USB->handle_event(&msg, &size, &data);
+		efi_status ev_s = USB->handle_event(&msg, &size, &data);
 		if (msg == UsbDeviceEventDeviceStateChange) {
 			usb_connected = (data.device_state == UsbDeviceStateConnected);
 			return -1;
@@ -144,6 +147,17 @@ usb_wait(uint8_t endpoint)
 		}
 		if (msg == UsbDeviceEventTransferNotification && data.transfer.endpoint_index == endpoint) {
 			return data.transfer.status == UsbDeviceTransferStatusCompleteOK ? (int64_t)data.transfer.bytes_completed : -1;
+		}
+		if (!warned && endpoint == 0xff && !usb_connected && READ_SYSREG(CNTVCT_EL0) - began > 3 * freq) {
+			uint32_t port = 0xff;
+			efi_status dp_s = (efi_status)-1;
+			if (usbfn_proto != NULL && usbfn_proto[1] != NULL) {
+				efi_status (EFIAPI *detect_port)(void *, uint32_t *) = (void *)usbfn_proto[1];
+				dp_s = detect_port(usbfn_proto, &port);
+			}
+			print("usb: waiting ev=%x msg=%x dp=%x port=%d\n",
+			    (uint64_t)ev_s, (uint64_t)msg, (uint64_t)dp_s, (uint64_t)port);
+			warned = 1;
 		}
 		if (READ_SYSREG(CNTVCT_EL0) - last_pet > freq) {
 			last_pet = READ_SYSREG(CNTVCT_EL0);

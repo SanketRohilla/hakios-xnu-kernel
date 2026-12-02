@@ -405,15 +405,18 @@ usb_poll_command(void)
 static void
 usb_command_loop(void)
 {
-	screen_quiet = 1;
 	for (;;) {
 		char cmd[128];
 		int64_t n;
 
 		if (!usb_connected) {
 			usb_wait(0xff); /* returns on the next cable state change */
+			if (usb_connected) {
+				screen_quiet = 1;
+			}
 			continue;
 		}
+		screen_quiet = 1;
 		n = usb_rx(usb_rx_buf, 511);
 		if (n <= 0) {
 			continue;
