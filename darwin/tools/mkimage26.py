@@ -66,7 +66,17 @@ def stage0_root(path=STAGE0):
         return IMAGE_ROOT
     return found.group(1).decode() if found else IMAGE_ROOT
 
-MIN_FILES = ['usr/lib/dyld', 'sbin/launchd', 'bin/ps', 'bin/df', 'usr/bin/uname', 'usr/bin/sw_vers',
+MIN_FILES = ['usr/lib/dyld', 'sbin/launchd', 'sbin/fsck', 'sbin/mount', 'sbin/umount',
+             'System/Library/Filesystems/apfs.fs/apfs_boot_util',
+             'System/Library/Filesystems/apfs.fs/fsck_apfs',
+             'System/Library/Filesystems/apfs.fs/mount_apfs',
+             'System/Library/Filesystems/tmpfs.fs/mount_tmpfs',
+             'usr/libexec/cc_fips_test', 'usr/libexec/launchd_cache_loader',
+             'usr/libexec/seputil', 'usr/libexec/init_featureflags', 'usr/libexec/tzinit',
+             'usr/libexec/keybagd', 'usr/libexec/usermanagerd', 'usr/libexec/xpcroleaccountd',
+             'usr/libexec/dirs_cleaner', 'usr/libexec/sysstatuscheck', 'usr/libexec/prng_seedctl',
+             'usr/sbin/nvram',
+             'bin/ps', 'bin/df', 'usr/bin/uname', 'usr/bin/sw_vers',
              'usr/bin/id', 'usr/bin/true', 'usr/sbin/sysctl', 'usr/libexec/xpcproxy',
              'System/Library/CoreServices/SystemVersion.plist']
 
@@ -330,7 +340,7 @@ def links(minimal):
             full = os.path.join(dp, name)
             if os.path.islink(full):
                 rel = full[len(ROOT) + 1:]
-                if minimal and '/' in rel and not rel.startswith(('usr/lib/', 'System/Library/Frameworks/')):
+                if minimal and '/' in rel and not rel.startswith(('usr/lib/', 'usr/libexec/', 'sbin/', 'System/Library/Frameworks/')):
                     continue
                 out.append((rel, device_target(os.readlink(full))))
     return out
@@ -590,6 +600,12 @@ def main():
         if name.endswith(('.symbols', '.atlas')):
             continue
         os.link(os.path.join(CACHE, name), os.path.join(WORK, CACHE_DIR, name))
+    # When libignition falls back (e.g. RAM disk without a preboot APFS volume), dyld opens
+    # /System/Library/Caches/com.apple.dyld/ directly.
+    caches_dyld = os.path.join(WORK, 'System/Library/Caches/com.apple.dyld')
+    if not os.path.lexists(caches_dyld):
+        os.makedirs(os.path.dirname(caches_dyld), exist_ok=True)
+        os.symlink('/' + CACHE_DIR, caches_dyld)
     # SAPD_DIR (tools/sapd/build-ios.sh output): the on-phone SAP/Mescal signer (ios/userland/inject_mescal.m POSTs to it at
     # 127.0.0.1:8099). sapd and its 37 MB SAP asset cache are too big for the RAM ramdisk (the loader's
     # kernel+ramdisk download buffer is 62 MB), so they ride here on the darwin flash instead. The system part
