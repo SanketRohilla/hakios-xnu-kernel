@@ -9,8 +9,12 @@ static struct {
 	uint32_t width, height, stride;
 } SCREEN;
 static uint64_t win_base, win_size; /* XNU's physical memory window, claimed once */
-static uint64_t resident_rd_size;   /* root image kept at win_base + RESIDENT_RD_OFFSET, 0 if none */
+static uint64_t resident_rd_size;   /* root image kept across rd_ext[] then win_base + RESIDENT_RD_OFFSET */
 static uint64_t download_ramdisk_patch; /* "oem ramdisk patch": where the next download goes in it */
+#define MAX_RD_EXTENTS      8
+static struct { uint64_t base, size; } rd_ext[MAX_RD_EXTENTS];
+static unsigned rd_ext_count;
+static uint64_t rd_ext_cap;
 #define RAMDISK_CRC_CHUNK (256ULL << 20)
 static char last_result[64] = "idle";
 
@@ -144,4 +148,66 @@ choose_window(const struct payload_info *pi)
 		print("low DMA memory %x\n", low_dma);
 	}
 	return 1;
+}
+
+static uint64_t
+trim_against(uint64_t *lo, uint64_t *hi, uint64_t ex_lo, uint64_t ex_hi)
+{
+	if (*lo < ex_hi && *hi > ex_lo) {
+		uint64_t below = ex_lo > *lo ? ex_lo - *lo : 0;
+		uint64_t above = *hi > ex_hi ? *hi - ex_hi : 0;
+
+		if (below >= above) {
+			*hi = ex_lo;
+		} else {
+			*lo = ex_hi;
+		}
+	}
+	return *hi > *lo ? *hi - *lo : 0;
+}
+
+/*
+ * Claim additional free type-7 DRAM blocks outside XNU's contiguous window so a
+ * large resident root image can reside outside win_base first and leave the
+ * kernel's window free for XNU memory.
+ */
+static void
+claim_extra_rd_banks(void)
+{
+	static uint8_t map_buf[65536];
+	uint64_t map_size = sizeof(map_buf), map_key, desc_size;
+	uint32_t desc_ver;
+	uint64_t pay_lo = PAYLOAD_BASE, pay_hi = PAYLOAD_BASE + PAYLOAD_MAX_SIZE;
+
+	if (rd_ext_count != 0 || win_size == 0) {
+		return;
+	}
+	if (EFI_ERROR(BS->get_memory_map(&map_size, map_buf, &map_key, &desc_size, &desc_ver))) {
+		return;
+	}
+	for (uint64_t off = 0; off < map_size && rd_ext_count + 1 < MAX_RD_EXTENTS; off += desc_size) {
+		efi_memory_descriptor *d = (efi_memory_descriptor *)(map_buf + off);
+		if (d->type != EfiConventionalMemory) {
+			continue;
+		}
+		uint64_t lo = d->phys_start, hi = d->phys_start + (d->pages << 12);
+		trim_against(&lo, &hi, pay_lo, pay_hi);
+		trim_against(&lo, &hi, win_base, win_base + win_size);
+		if (low_dma != 0) {
+			trim_against(&lo, &hi, low_dma, low_dma + LOW_DMA_SIZE);
+		}
+		lo = (lo + PAGE_SIZE_MAX - 1) & ~(PAGE_SIZE_MAX - 1);
+		hi &= ~(PAGE_SIZE_MAX - 1);
+		if (hi <= lo || (hi - lo) < (128ULL << 20)) {
+			continue;
+		}
+		uint64_t claim = lo, sz = hi - lo;
+		if (!EFI_ERROR(BS->allocate_pages(AllocateAddress, EfiLoaderData, sz >> 12, &claim))) {
+			rd_ext[rd_ext_count].base = lo;
+			rd_ext[rd_ext_count].size = sz;
+			rd_ext_count++;
+			rd_ext_cap += sz;
+			print("extra ramdisk bank %x size %x\n", lo, sz);
+		}
+	}
 }

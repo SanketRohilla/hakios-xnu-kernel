@@ -85,6 +85,9 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	int rd_resident = 0;
 	/* A resident image next to a payload ramdisk: two disks (which is which is decided where the device tree is written). */
 	uint64_t rd1_pa = 0, rd1_size = 0;
+	uint64_t res_extents[MAX_RD_EXTENTS][2];
+	unsigned res_ext_count = 0;
+	uint64_t res_size = 0, res_pa = phys_base + RESIDENT_RD_OFFSET;
 
 	if (pi.resident_rd != 0) {
 		/* (the payload's word for a root image already in memory, QEMU's: it lies inside the RAM given to the kernel, or the
@@ -96,24 +99,48 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		resident_rd_size = pi.resident_rd;
 	}
 	if (resident_rd_size != 0) {
-		uint64_t res_pa = phys_base + RESIDENT_RD_OFFSET;
-		uint64_t res_size = (resident_rd_size + PAGE_SIZE_MAX - 1) & ~(PAGE_SIZE_MAX - 1);
+		if (rd_ext_count > 0) {
+			uint64_t rem = resident_rd_size;
+			uint64_t win_cap = win_size > RESIDENT_RD_OFFSET + RESIDENT_RD_RESERVE ?
+			    win_size - RESIDENT_RD_OFFSET - RESIDENT_RD_RESERVE : 0;
 
-		if (kern_hi + rd_size > res_pa) {
+			for (unsigned i = 0; i <= rd_ext_count && rem > 0; i++) {
+				uint64_t base = i < rd_ext_count ? rd_ext[i].base : res_pa;
+				uint64_t cap = i < rd_ext_count ? rd_ext[i].size : win_cap;
+				uint64_t take = rem < cap ? rem : cap;
+				uint64_t rtake = (take + PAGE_SIZE_MAX - 1) & ~(PAGE_SIZE_MAX - 1);
+
+				if (rtake == 0) {
+					continue;
+				}
+				res_extents[res_ext_count][0] = base;
+				res_extents[res_ext_count][1] = rtake;
+				res_ext_count++;
+				rem -= take;
+				if (i == rd_ext_count) {
+					res_size = rtake;
+				}
+			}
+		} else {
+			res_size = (resident_rd_size + PAGE_SIZE_MAX - 1) & ~(PAGE_SIZE_MAX - 1);
+		}
+		if (res_size != 0 && kern_hi + rd_size > res_pa) {
 			print("kernel and ramdisk overlap the resident image\n");
 			return 0;
 		}
-		if (rd_size == 0) {
-			rd_pa = res_pa;
-			rd_size = res_size;
-			rd_resident = 1;
-		} else {
-			rd1_pa = res_pa;
-			rd1_size = res_size;
+		if (rd_ext_count == 0) {
+			if (rd_size == 0) {
+				rd_pa = res_pa;
+				rd_size = res_size;
+				rd_resident = 1;
+			} else {
+				rd1_pa = res_pa;
+				rd1_size = res_size;
+			}
 		}
 	}
 	/* everything up to topOfKernelData is the kernel's static region: it must cover both images */
-	uint64_t dt_pa = rd1_size != 0 ? rd1_pa + rd1_size : rd_pa + rd_size;
+	uint64_t dt_pa = res_size != 0 ? res_pa + res_size : (rd_size != 0 ? rd_pa + rd_size : kern_hi);
 	uint64_t dt_max = 0x10000;
 	uint64_t ba_pa = dt_pa + dt_max;
 	uint64_t top = ba_pa + PAGE_SIZE_MAX;
@@ -523,13 +550,21 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	 * images present the big resident one is the root and the payload's
 	 * small one is the second disk.
 	 */
-	if (rd_size != 0 || rd1_size != 0) {
-		uint64_t first[2] = { rd1_size != 0 ? rd1_pa : rd_pa, rd1_size != 0 ? rd1_size : rd_size };
-		dt_prop(&w, "RAMDisk", first, sizeof(first));
-	}
-	if (rd_size != 0 && rd1_size != 0) {
-		uint64_t second[2] = { rd_pa, rd_size };
-		dt_prop(&w, "RAMDisk1", second, sizeof(second));
+	if (res_ext_count > 0) {
+		dt_prop(&w, "RAMDiskExtents", res_extents, res_ext_count * 2 * sizeof(uint64_t));
+		if (rd_size != 0) {
+			uint64_t second[2] = { rd_pa, rd_size };
+			dt_prop(&w, "RAMDisk1", second, sizeof(second));
+		}
+	} else {
+		if (rd_size != 0 || rd1_size != 0) {
+			uint64_t first[2] = { rd1_size != 0 ? rd1_pa : rd_pa, rd1_size != 0 ? rd1_size : rd_size };
+			dt_prop(&w, "RAMDisk", first, sizeof(first));
+		}
+		if (rd_size != 0 && rd1_size != 0) {
+			uint64_t second[2] = { rd_pa, rd_size };
+			dt_prop(&w, "RAMDisk1", second, sizeof(second));
+		}
 	}
 	dt_end(&w);
 	if (more_cores && plat->timeout_scale != 0) {

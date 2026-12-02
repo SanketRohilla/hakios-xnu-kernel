@@ -1,4 +1,70 @@
 /* Part of the loader (included by loader.c, not compiled alone): the commands taken over USB. */
+static uint64_t
+resident_win_cap(void)
+{
+	return win_size > RESIDENT_RD_OFFSET + RESIDENT_RD_RESERVE ?
+	    win_size - RESIDENT_RD_OFFSET - RESIDENT_RD_RESERVE : 0;
+}
+
+static void
+resident_rd_xfer(uint64_t off, uint8_t *buf, uint64_t len, int to_disk)
+{
+	uint64_t cur = 0;
+
+	for (unsigned i = 0; i <= rd_ext_count && len > 0; i++) {
+		uint64_t base = i < rd_ext_count ? rd_ext[i].base : (win_base + RESIDENT_RD_OFFSET);
+		uint64_t sz = i < rd_ext_count ? rd_ext[i].size : resident_win_cap();
+
+		if (sz == 0 || off >= cur + sz) {
+			cur += sz;
+			continue;
+		}
+		uint64_t seg_off = off - cur;
+		uint64_t take = sz - seg_off;
+		if (take > len) {
+			take = len;
+		}
+		if (to_disk) {
+			memcpy((uint8_t *)(base + seg_off), buf, (size_t)take);
+		} else {
+			memcpy(buf, (const uint8_t *)(base + seg_off), (size_t)take);
+		}
+		off += take;
+		buf += take;
+		len -= take;
+		cur += sz;
+	}
+}
+
+static uint32_t
+resident_rd_crc_range(const uint32_t *table, uint64_t off, uint64_t len)
+{
+	uint32_t c = 0xffffffffu;
+	uint64_t cur = 0;
+
+	for (unsigned i = 0; i <= rd_ext_count && len > 0; i++) {
+		uint64_t base = i < rd_ext_count ? rd_ext[i].base : (win_base + RESIDENT_RD_OFFSET);
+		uint64_t sz = i < rd_ext_count ? rd_ext[i].size : resident_win_cap();
+
+		if (sz == 0 || off >= cur + sz) {
+			cur += sz;
+			continue;
+		}
+		const uint8_t *p = (const uint8_t *)(base + (off - cur));
+		uint64_t take = sz - (off - cur);
+		if (take > len) {
+			take = len;
+		}
+		for (uint64_t j = 0; j < take; j++) {
+			c = table[(c ^ p[j]) & 0xff] ^ (c >> 8);
+		}
+		off += take;
+		len -= take;
+		cur += sz;
+	}
+	return ~c;
+}
+
 static void
 fb_command(char *cmd)
 {
@@ -31,7 +97,8 @@ fb_command(char *cmd)
 				uint64_t before, room;
 				char size[24];
 
-				if (download_room(download_to_ramdisk, download_ramdisk_append, download_ramdisk_patch, resident_rd_size, win_size,
+				if (download_room(download_to_ramdisk, download_ramdisk_append, download_ramdisk_patch, resident_rd_size,
+				    win_size > RESIDENT_RD_OFFSET + RESIDENT_RD_RESERVE ? win_size + rd_ext_cap : win_size,
 				    &before, &room) != NULL) {
 					room = 0;
 				}
@@ -97,7 +164,6 @@ fb_command(char *cmd)
 			 * log"): whether a run left it as it was uploaded, and which parts it changed.
 			 */
 			static uint32_t table[256];
-			const uint8_t *base = (const uint8_t *)(win_base + RESIDENT_RD_OFFSET);
 
 			if (table[1] == 0) {
 				for (uint32_t i = 0; i < 256; i++) {
@@ -110,15 +176,10 @@ fb_command(char *cmd)
 				}
 			}
 			log_len = 0;            /* (the log of a run fills it: these lines would be dropped) */
-			print("ramdisk crc: %d bytes at %x\n", resident_rd_size, win_base + RESIDENT_RD_OFFSET);
+			print("ramdisk crc: %d bytes (%d ext + win)\n", resident_rd_size, (uint64_t)rd_ext_count);
 			for (uint64_t at = 0; at < resident_rd_size; at += RAMDISK_CRC_CHUNK) {
 				uint64_t n = resident_rd_size - at < RAMDISK_CRC_CHUNK ? resident_rd_size - at : RAMDISK_CRC_CHUNK;
-				uint32_t c = 0xffffffffu;
-
-				for (uint64_t i = 0; i < n; i++) {
-					c = table[(c ^ base[at + i]) & 0xff] ^ (c >> 8);
-				}
-				print("ramdisk crc %d: %x\n", at / RAMDISK_CRC_CHUNK, (uint64_t)~c);
+				print("ramdisk crc %d: %x\n", at / RAMDISK_CRC_CHUNK, (uint64_t)resident_rd_crc_range(table, at, n));
 			}
 			fb_reply("OKAY", "");
 		} else if (starts_with(cmd, "oem ramdisk patch ") && !busy) {
@@ -165,6 +226,9 @@ fb_command(char *cmd)
 				fb_reply("FAIL", "no memory window");
 				return;
 			}
+			if (!download_ramdisk_append) {
+				claim_extra_rd_banks();
+			}
 			download_to_ramdisk = 1;
 			fb_reply("OKAY", "");
 		} else if (starts_with(cmd, "download:")) {
@@ -173,8 +237,9 @@ fb_command(char *cmd)
 			uint8_t *dest = (uint8_t *)PAYLOAD_BASE;
 			int to_ramdisk = download_to_ramdisk;
 			efi_block_io *patch_data = to_ramdisk ? NULL : dsu_patch_data;
+			uint64_t rd_win = win_size > RESIDENT_RD_OFFSET + RESIDENT_RD_RESERVE ? win_size + rd_ext_cap : win_size;
 			const char *no_room = download_room(to_ramdisk, download_ramdisk_append, download_ramdisk_patch, resident_rd_size,
-			    win_size, &before, &limit);
+			    rd_win, &before, &limit);
 
 			/* what the commands before it asked for is for this download only, whatever comes of it */
 			download_to_ramdisk = 0;
@@ -189,7 +254,7 @@ fb_command(char *cmd)
 				return;
 			}
 			if (to_ramdisk) {
-				dest = (uint8_t *)(win_base + RESIDENT_RD_OFFSET + before);
+				dest = NULL;
 			}
 			if (to_ramdisk == 1) {
 				resident_rd_size = before;      /* (what was after it is being written over) */
@@ -201,7 +266,11 @@ fb_command(char *cmd)
 				if (r <= 0) {
 					break;
 				}
-				memcpy(dest + got, usb_rx_buf, (size_t)r);
+				if (to_ramdisk) {
+					resident_rd_xfer(before + got, usb_rx_buf, (uint64_t)r, 1);
+				} else {
+					memcpy(dest + got, usb_rx_buf, (size_t)r);
+				}
 				got += (uint64_t)r;
 				host_last_cmd = READ_SYSREG(CNTVCT_EL0);        /* (a host sending is a host there: the watchdog is petted) */
 			}
@@ -217,7 +286,7 @@ fb_command(char *cmd)
 					return;
 				}
 				if (resident_rd_size >= dsu_patch_offset + total) {
-					memcpy((uint8_t *)(win_base + RESIDENT_RD_OFFSET + dsu_patch_offset), dest, total);
+					resident_rd_xfer(dsu_patch_offset, dest, total, 1);
 				}
 				fb_reply("OKAY", "");
 				return;

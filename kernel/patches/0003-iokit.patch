@@ -191,7 +191,15 @@ diff --git a/iokit/KernelConfigTables.cpp b/iokit/KernelConfigTables.cpp
 diff --git a/iokit/bsddev/IOKitBSDInit.cpp b/iokit/bsddev/IOKitBSDInit.cpp
 --- a/iokit/bsddev/IOKitBSDInit.cpp
 +++ b/iokit/bsddev/IOKitBSDInit.cpp
-@@ -708,7 +708,14 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
+@@ -64,6 +64,7 @@ extern "C" {
+ #endif
+ 
+ extern dev_t mdevadd(int devid, uint64_t base, unsigned int size, int phys);
++extern dev_t mdevadd_extents(int devid, const uint64_t *pairs, unsigned int count);
+ extern dev_t mdevlookup(int devid);
+ extern void mdevremoveall(void);
+ extern int mdevgetrange(int devid, uint64_t *base, uint64_t *size);
+@@ -708,7 +709,14 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
  	assert(matching);
  	matching->setObject(gIOResourceMatchedKey, gIOBSDKey);
  
@@ -207,7 +215,22 @@ diff --git a/iokit/bsddev/IOKitBSDInit.cpp b/iokit/bsddev/IOKitBSDInit.cpp
  		OSSafeReleaseNULL(service);
  	} else {
  		IOLog("!BSD\n");
-@@ -791,6 +798,17 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
+@@ -775,8 +783,12 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
+ 	if (!didRam) {                                                                                           /* Have we already build this ram disk? */
+ 		didRam = 1;                                                                                             /* Remember we did this */
+ 		if ((regEntry = IORegistryEntry::fromPath( "/chosen/memory-map", gIODTPlane ))) {        /* Find the map node */
+-			data = (OSData *)regEntry->getProperty("RAMDisk");      /* Find the ram disk, if there */
+-			if (data) {                                                                                      /* We found one */
++			if ((data = (OSData *)regEntry->getProperty("RAMDiskExtents")) &&
++			    data->getLength() >= 2 * sizeof(uint64_t) &&
++			    (data->getLength() % (2 * sizeof(uint64_t))) == 0) {
++				const uint64_t *pairs = (const uint64_t *)data->getBytesNoCopy();
++				(void)mdevadd_extents(0, pairs, data->getLength() / (2 * sizeof(uint64_t)));
++			} else if ((data = (OSData *)regEntry->getProperty("RAMDisk"))) {      /* Find the ram disk, if there */
+ 				uintptr_t *ramdParms;
+ 				/* BEGIN IGNORE CODESTYLE */
+ 				__typed_allocators_ignore_push
+@@ -791,6 +803,17 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
  #endif /* __LP64__ */
  				(void)mdevadd(-1, ml_static_ptovirt(ramdParms[0]) >> 12, (unsigned int) (ramdParms[1] >> 12), 0);        /* Initialize it and pass back the device number */
  			}
