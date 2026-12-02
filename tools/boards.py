@@ -1010,6 +1010,9 @@ def table_text(socs, boards):
                 out.append('\t\t\t.domains = { ' + ', '.join(f'{a:#010x}' for a in cpufreq['domains']) + ' },')
             if cpufreq.get('block', 'epss') != 'epss':
                 out.append(f'\t\t\t.block = HAKIOS_CPUFREQ_{cpufreq["block"].upper()},')
+            mpidrs = soc.get('platform', {}).get('cpu_mpidrs', [])
+            if mpidrs and len({(m >> 8) & 0xff for m in mpidrs}) < len(mpidrs):
+                out.append('\t\t\t.clustered = 1,')
             out.append('\t\t},')
         spmi = soc.get('spmi')
         if spmi:

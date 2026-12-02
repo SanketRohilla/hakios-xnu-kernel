@@ -397,6 +397,7 @@ struct hakios_board {
 		uint32_t domains[HAKIOS_CPU_GROUPS];    /* each group's block, where they are not one step apart; 0: by the step */
 		uint8_t domain_cores[HAKIOS_CPU_GROUPS]; /* how many cores each group has, in the cores' order; 0: no more */
 		uint8_t block;                          /* the registers' layout: HAKIOS_CPUFREQ_* (board/cpufreq_hw.h) */
+		uint8_t clustered;                      /* 1 when MPIDR Aff1 selects the group (cluster) and Aff0 the core */
 	} cpufreq;
 
 	/* an emulator's virtio devices on its MMIO transports (soc: virtio { }) */

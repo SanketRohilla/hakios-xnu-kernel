@@ -106,7 +106,13 @@ loop_speed(void)
 static int
 domain_of(uint32_t phys_id)
 {
-	return hakios_board_cpu_group_of((phys_id >> 8) & 0xff);
+	const struct hakios_board *board = hakios_board();
+	uint32_t aff1 = (phys_id >> 8) & 0xff;
+
+	if (board != NULL && board->cpufreq.clustered) {
+		return aff1 < hakios_board_cpu_groups() ? (int)aff1 : -1;
+	}
+	return hakios_board_cpu_group_of(aff1);
 }
 
 static void
