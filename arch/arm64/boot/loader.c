@@ -114,7 +114,7 @@ efi_main(efi_handle image, efi_system_table *st)
 		flush_log();
 		usb_command_loop();
 	}
-	if (!have_payload) {
+	if (!have_payload || pi.usb_mode) {
 		print("USB recovery unavailable; holding in loader\n");
 		flush_log();
 		for (;;) {
