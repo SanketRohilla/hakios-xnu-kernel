@@ -58,10 +58,12 @@ usb_start(void)
 	static const efi_guid usb_guid = HAKIOS_USB_DEVICE_GUID;
 	static const efi_guid qcom_usb_guid = QCOM_USB_DEVICE_GUID;
 	static const efi_guid init_guid = QCOM_USB_INIT_EVENT_GUID;
+	static const efi_guid usbfn_guid = { 0x32d2963a, 0xfe5d, 0x4f30, { 0xb6, 0x33, 0x6e, 0x5d, 0xc5, 0x58, 0x03, 0xcc } };
+	static const efi_guid usbcfg_guid = { 0xe722b03f, 0xb250, 0x42ce, { 0x8e, 0xbd, 0x5b, 0xd5, 0x18, 0x12, 0xd0, 0x37 } };
 	static const void *cfg = usb_cfg_desc, *ss_cfg = usb_ss_cfg_desc;
 	static const void *strings[5] = { usb_str0, usb_str_mfr, usb_str_prod, usb_str_serial, usb_str_iface };
 	static usb_device_descriptor_set set;
-	void *event;
+	void *event, *usbfn = NULL, **usbcfg = NULL;
 
 	if (EFI_ERROR(BS->locate_protocol(&usb_guid, NULL, (void **)&USB))) {
 		/* Stock Qualcomm UEFI uses its private protocol and event to enable device mode. */
@@ -73,6 +75,23 @@ usb_start(void)
 		if (EFI_ERROR(BS->locate_protocol(&qcom_usb_guid, NULL, (void **)&USB))) {
 			print("usb: HakiOS and vendor device protocols not found\n");
 			return 0;
+		}
+		efi_status fn_s = BS->locate_protocol(&usbfn_guid, NULL, &usbfn);
+		if (EFI_ERROR(fn_s)) {
+			efi_status cfg_s = BS->locate_protocol(&usbcfg_guid, NULL, (void **)&usbcfg);
+			efi_status sc_s = (efi_status)-1, tg_s = (efi_status)-1;
+			if (!EFI_ERROR(cfg_s) && usbcfg != NULL) {
+				efi_status (*start_ctrl)(void *, uint32_t, uint32_t) = (void *)usbcfg[10];
+				efi_status (*toggle_mode)(void *, uint32_t) = (void *)usbcfg[14];
+				sc_s = start_ctrl(usbcfg, 0, 4);
+				fn_s = BS->locate_protocol(&usbfn_guid, NULL, &usbfn);
+				if (EFI_ERROR(fn_s) && toggle_mode != NULL) {
+					tg_s = toggle_mode(usbcfg, 0);
+					fn_s = BS->locate_protocol(&usbfn_guid, NULL, &usbfn);
+				}
+			}
+			print("usb: diag cfg=%x start=%x toggle=%x usbfn=%x\n",
+			    (uint64_t)cfg_s, (uint64_t)sc_s, (uint64_t)tg_s, (uint64_t)fn_s);
 		}
 	}
 	set.device_descriptor = usb_dev_desc;
