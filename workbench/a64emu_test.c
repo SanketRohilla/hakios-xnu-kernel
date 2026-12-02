@@ -451,6 +451,112 @@ lse_and_ldapr(void)
 	CHECK(!trap() && PC == CODE, "odd CASP left");
 }
 
+static uint16_t
+H(unsigned reg, unsigned lane)
+{
+	uint16_t tmp[8];
+
+	memcpy(tmp, &context.ns.ns_64.v.q[reg], sizeof(tmp));
+	return tmp[lane];
+}
+
+static void
+setH(unsigned reg, unsigned lane, uint16_t val)
+{
+	uint16_t tmp[8];
+
+	memcpy(tmp, &context.ns.ns_64.v.q[reg], sizeof(tmp));
+	tmp[lane] = val;
+	memcpy(&context.ns.ns_64.v.q[reg], tmp, sizeof(tmp));
+}
+
+static void
+fp16_ops(void)
+{
+	/* QuartzCore crash site: FMOV H1, #1.0 (0x1eee1001) + FCMP H0, H1 (0x1ee12000) */
+	thread_at(0x1eee1001);
+	setH(1, 3, 0xbeef);
+	CHECK(trap() && H(1, 0) == 0x3c00 && H(1, 3) == 0, "FMOV H1, #1.0");
+	thread_at(0x1ee12000);
+	setH(0, 0, 0x3c00); setH(1, 0, 0x3c00);
+	CHECK(trap() && context.ss.cpsr == 0x60000000, "FCMP 1.0 == 1.0");
+	thread_at(0x1ee12000);
+	setH(0, 0, 0x7e01); setH(1, 0, 0x3c00);
+	CHECK(trap() && context.ss.cpsr == 0x30000000, "FCMP NaN unordered");
+	thread_at(0x1ee12000);
+	setH(0, 0, 0x8000); setH(1, 0, 0x0000);
+	CHECK(trap() && context.ss.cpsr == 0x60000000, "FCMP -0.0 == +0.0");
+
+	/* FCCMP, FCSEL, FADD, FSUB, FMUL, FDIV, FNMUL, FMADD */
+	thread_at(0x1ee21504);                  /* FCCMP H8, H2, #4, NE */
+	setH(8, 0, 0x4000); setH(2, 0, 0x3c00);
+	context.ss.cpsr = 0x40000000;           /* Z=1 -> NE false -> nzcv=#4 (Z) */
+	CHECK(trap() && context.ss.cpsr == 0x40000000, "FCCMP cond false");
+	thread_at(0x1ee21504);
+	setH(8, 0, 0x3800); setH(2, 0, 0x4000); /* 0.5 < 2.0 */
+	CHECK(trap() && context.ss.cpsr == 0x80000000, "FCCMP cond true");
+
+	thread_at(0x1ef94fb9);                  /* FCSEL H25, H29, H25, MI */
+	setH(29, 0, 0x1234); setH(25, 0, 0x5678);
+	context.ss.cpsr = 0x80000000;
+	CHECK(trap() && H(25, 0) == 0x1234, "FCSEL MI taken");
+
+	thread_at(0x1ee22820);                  /* FADD H0, H1, H2 */
+	setH(1, 0, 0x3e00); setH(2, 0, 0x4100); /* 1.5 + 2.5 = 4.0 (0x4400) */
+	CHECK(trap() && H(0, 0) == 0x4400, "FADD 1.5 + 2.5");
+	thread_at(0x1ee23820);                  /* FSUB H0, H1, H2 */
+	setH(1, 0, 0x4400); setH(2, 0, 0x4400);
+	CHECK(trap() && H(0, 0) == 0x0000, "FSUB 4.0 - 4.0");
+	thread_at(0x1ee20820);                  /* FMUL H0, H1, H2 */
+	setH(1, 0, 0x3e00); setH(2, 0, 0x4000); /* 1.5 * 2.0 = 3.0 (0x4200) */
+	CHECK(trap() && H(0, 0) == 0x4200, "FMUL 1.5 * 2.0");
+	thread_at(0x1ee21820);                  /* FDIV H0, H1, H2 */
+	setH(1, 0, 0x4200); setH(2, 0, 0x4000); /* 3.0 / 2.0 = 1.5 (0x3e00) */
+	CHECK(trap() && H(0, 0) == 0x3e00, "FDIV 3.0 / 2.0");
+	thread_at(0x1ee24020);                  /* FABS H0, H1? 0x1ee0c020 */
+	/* 0x1ee04020=FMOV, 0x1ee0c020=FABS, 0x1ee14020=FNEG, 0x1ee1c020=FSQRT */
+	thread_at(0x1ee1c020);                  /* FSQRT H0, H1 */
+	setH(1, 0, 0x4400);                     /* sqrt(4.0) = 2.0 */
+	CHECK(trap() && H(0, 0) == 0x4000, "FSQRT 4.0");
+	thread_at(0x1fc20c20);                  /* FMADD H0, H1, H2, H3 */
+	setH(1, 0, 0x3c01); setH(2, 0, 0x3c00); setH(3, 0, 0xbc00); /* (1 + 2^-10)*1 - 1 = 2^-10 (0x1400) */
+	CHECK(trap() && H(0, 0) == 0x1400, "FMADD cancellation");
+
+	/* GP <-> H: SCVTF H19, W10 (0x1ee20153), FCVTZS W11, H0 (0x1ef8000b), FMOV W8, H0 (0x1ee60008), FMOV H3, W9 (0x1ee70123) */
+	thread_at(0x1ee20153);
+	X(10) = (uint64_t)(uint32_t)-7;
+	CHECK(trap() && H(19, 0) == 0xc700, "SCVTF -7");
+	thread_at(0x1ef8000b);
+	setH(0, 0, 0xc780);                     /* -7.5 -> -7 */
+	CHECK(trap() && (int32_t)X(11) == -7, "FCVTZS -7.5");
+	thread_at(0x1ee60008);
+	setH(0, 0, 0xabcd);
+	CHECK(trap() && X(8) == 0xabcd, "FMOV W8, H0");
+	thread_at(0x1ee70123);
+	X(9) = 0x12345678;
+	CHECK(trap() && H(3, 0) == 0x5678, "FMOV H3, W9");
+
+	/* SIMD 3-same (FADD V0.4H, V1.4H, V2.4H = 0x0e421420), indexed (FMUL V0.4H, V1.4H, V2.H[3] = 0x0f329020) */
+	thread_at(0x0e421420);
+	for (unsigned i = 0; i < 4; i++) {
+		setH(1, i, 0x3c00); setH(2, i, 0x4000);
+	}
+	setH(0, 5, 0x9999);
+	CHECK(trap() && H(0, 0) == 0x4200 && H(0, 3) == 0x4200 && H(0, 4) == 0 && H(0, 5) == 0, "FADD .4H");
+	thread_at(0x0f329020);
+	for (unsigned i = 0; i < 4; i++) setH(1, i, 0x4000);
+	setH(2, 3, 0x4200);
+	CHECK(trap() && H(0, 2) == 0x4600 && H(0, 4) == 0, "FMUL .4H, .H[3]");
+
+	/* Native ARMv8.0 FP32 / FCVT instructions must NOT be claimed by a64emu */
+	thread_at(0x1ee24000);                  /* FCVT S0, H0 */
+	CHECK(!trap() && PC == CODE, "native FCVT S0, H0 left");
+	thread_at(0x1e222820);                  /* FADD S0, S1, S2 */
+	CHECK(!trap() && PC == CODE, "native FADD S left");
+	thread_at(0x4e22d420);                  /* FADD V0.4S, V1.4S, V2.4S */
+	CHECK(!trap() && PC == CODE, "native FADD 4S left");
+}
+
 #if defined(__aarch64__)
 /* the processor's FJCVTZS W0, D1 (qemu-aarch64's has JSCVT): the result and Z */
 static uint32_t
@@ -522,6 +628,59 @@ against_the_processor(void)
 			    (unsigned long long)X(1), (unsigned long long)expected);
 		}
 	}
+
+	/* FEAT_FP16 against QEMU's processor across edge values + random patterns */
+	static const uint16_t fp16_vals[] = {
+		0x0000, 0x8000, 0x0001, 0x8001, 0x03ff, 0x83ff, 0x0400, 0x8400,
+		0x3800, 0xb800, 0x3bff, 0x3c00, 0xbc00, 0x3c01, 0x3e00, 0x4000,
+		0x4200, 0x4400, 0x7bff, 0xfbff, 0x7c00, 0xfc00, 0x7e00, 0x7c01, 0xfe01,
+	};
+	for (unsigned i = 0; i < sizeof(fp16_vals) / sizeof(fp16_vals[0]); i++) {
+		for (unsigned j = 0; j < sizeof(fp16_vals) / sizeof(fp16_vals[0]); j++) {
+			uint16_t a = fp16_vals[i], b = fp16_vals[j], expected_h;
+			uint64_t expected_nzcv;
+			__uint128_t va = a, vb = b;
+
+			/* FCMP H1, H2 (0x1ee22020) */
+			__asm__ volatile (
+				"ldr q1, %1\n\tldr q2, %2\n\t.inst 0x1ee22020\n\tmrs %0, nzcv"
+				: "=r" (expected_nzcv) : "m" (va), "m" (vb) : "v1", "v2", "cc");
+			thread_at(0x1ee22020);
+			setH(1, 0, a); setH(2, 0, b);
+			CHECK(trap() && (context.ss.cpsr & 0xf0000000u) == (expected_nzcv & 0xf0000000u),
+			    "FCMP 0x%04x, 0x%04x: cpsr 0x%x != 0x%llx", a, b, context.ss.cpsr, (unsigned long long)expected_nzcv);
+
+			/* FADD H0, H1, H2 (0x1ee22820), FMUL H0, H1, H2 (0x1ee20820), FDIV H0, H1, H2 (0x1ee21820) */
+			static const uint32_t bin_ops[] = { 0x1ee22820, 0x1ee20820, 0x1ee21820 };
+			for (unsigned k = 0; k < 3; k++) {
+				__uint128_t res = 0;
+				switch (k) {
+				case 0: __asm__ volatile ("ldr q1, %1\n\tldr q2, %2\n\t.inst 0x1ee22820\n\tstr q0, %0" : "=m" (res) : "m" (va), "m" (vb) : "v0", "v1", "v2"); break;
+				case 1: __asm__ volatile ("ldr q1, %1\n\tldr q2, %2\n\t.inst 0x1ee20820\n\tstr q0, %0" : "=m" (res) : "m" (va), "m" (vb) : "v0", "v1", "v2"); break;
+				default: __asm__ volatile ("ldr q1, %1\n\tldr q2, %2\n\t.inst 0x1ee21820\n\tstr q0, %0" : "=m" (res) : "m" (va), "m" (vb) : "v0", "v1", "v2"); break;
+				}
+				expected_h = (uint16_t)res;
+				thread_at(bin_ops[k]);
+				setH(1, 0, a); setH(2, 0, b);
+				CHECK(trap() && H(0, 0) == expected_h, "op %u (0x%04x, 0x%04x): 0x%04x != 0x%04x", k, a, b, H(0, 0), expected_h);
+			}
+		}
+		uint16_t a = fp16_vals[i];
+		__uint128_t va = a, res = 0;
+		/* FSQRT H0, H1 (0x1ee1c020) */
+		__asm__ volatile ("ldr q1, %1\n\t.inst 0x1ee1c020\n\tstr q0, %0" : "=m" (res) : "m" (va) : "v0", "v1");
+		thread_at(0x1ee1c020); setH(1, 0, a);
+		CHECK(trap() && H(0, 0) == (uint16_t)res, "FSQRT 0x%04x: 0x%04x != 0x%04x", a, H(0, 0), (uint16_t)res);
+		/* FRINTN H0, H1 (0x1ee44020) */
+		__asm__ volatile ("ldr q1, %1\n\t.inst 0x1ee44020\n\tstr q0, %0" : "=m" (res) : "m" (va) : "v0", "v1");
+		thread_at(0x1ee44020); setH(1, 0, a);
+		CHECK(trap() && H(0, 0) == (uint16_t)res, "FRINTN 0x%04x: 0x%04x != 0x%04x", a, H(0, 0), (uint16_t)res);
+		/* FCVTZS W0, H1 (0x1ef80020) */
+		register uint64_t expected_w __asm__("x0");
+		__asm__ volatile ("ldr q1, %1\n\t.inst 0x1ef80020" : "=r" (expected_w) : "m" (va) : "v1");
+		thread_at(0x1ef80020); setH(1, 0, a);
+		CHECK(trap() && (uint32_t)X(0) == (uint32_t)expected_w, "FCVTZS 0x%04x: 0x%llx != 0x%llx", a, (unsigned long long)X(0), (unsigned long long)expected_w);
+	}
 }
 #endif
 
@@ -532,7 +691,7 @@ main(int argc, char **argv)
 		{ "acquire_load_whole", acquire_load_whole }, { "ldraa_load_whole", ldraa_load_whole },
 		{ "release_store_whole", release_store_whole }, { "unaligned_and_bad", unaligned_and_bad },
 		{ "pac_unallocated_left", pac_unallocated_left }, { "each_instruction", each_instruction },
-		{ "lse_and_ldapr", lse_and_ldapr },
+		{ "lse_and_ldapr", lse_and_ldapr }, { "fp16_ops", fp16_ops },
 #if defined(__aarch64__)
 		{ "against_the_processor", against_the_processor },
 #endif
