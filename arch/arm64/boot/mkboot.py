@@ -56,9 +56,17 @@ def uefi_board(name):
 
 
 def boot_image(kernel, header_version):
-    """An Android boot image, version 0, 1 or 2, of a kernel and the placeholder ramdisk."""
+    """An Android boot image, version 0, 1, 2 or 4, of a kernel and (for v0-2) the placeholder ramdisk."""
+    if header_version == 4:
+        # Android boot image v4 (AOSP boot_img_hdr_v4): 4096-byte pages, no ramdisk, no appended DTB.
+        # os_version encodes 13.0.0 + 2025-01 patch level as expected by Xiaomi SM6225 ABL.
+        page_v4 = 4096
+        os_version = (13 << 25) | ((2025 - 2000) << 4) | 1
+        header_v4 = struct.pack('<8s9I1536sI', b'ANDROID!', len(kernel), 0, os_version,
+                                1584, 0, 0, 0, 0, 4, b'', 0)
+        return header_v4 + b'\0' * (-len(header_v4) % page_v4) + kernel + b'\0' * (-len(kernel) % page_v4)
     if header_version not in (0, 1, 2):
-        raise SystemExit(f'mkboot.py: boot image header version {header_version}: only 0, 1 and 2 are made here')
+        raise SystemExit(f'mkboot.py: boot image header version {header_version}: only 0, 1, 2 and 4 are made here')
     sha = hashlib.sha1()
     for part in (kernel, RAMDISK, b''):                   # kernel, ramdisk, second stage
         sha.update(part)
@@ -100,8 +108,14 @@ def pack(shim, image, dtb, payload, uefi):
         raise SystemExit(f'mkboot.py: the payload is {len(payload)} bytes; the UEFI reserves {PAYLOAD_MAX:#x} for '
                          f'it. Send big images over USB instead (bench ramdisk)')
     blob = shim + image + payload
+    version = uefi.get('header_version', 1)
+    if version == 4:
+        blob += b'\0' * (-len(blob) % 4096)
+        patched = bytearray(blob)
+        struct.pack_into('<QQQ', patched, 8, 0, len(patched), 0xA)
+        return boot_image(bytes(patched), 4)
     blob += b'\0' * (-len(blob) % 16)
-    return boot_image(gzip.compress(blob, 6, mtime=0) + dtb, uefi.get('header_version', 1))
+    return boot_image(gzip.compress(blob, 6, mtime=0) + dtb, version)
 
 
 def main():

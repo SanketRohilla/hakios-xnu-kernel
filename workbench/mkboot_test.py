@@ -76,6 +76,15 @@ class Image(unittest.TestCase):
             mkboot.pack(SHIM, IMAGE, DTB, b'', dict(UEFI, header_version=3))
         self.assertEqual(fields(mkboot.pack(SHIM, IMAGE, DTB, b'', dict(UEFI, header_version=2)))[5], 2)
 
+    def test_version_four_packs_uncompressed_arm64_image_with_full_size(self):
+        image = mkboot.pack(SHIM, IMAGE, DTB, PAYLOAD, dict(UEFI, header_version=4))
+        magic, kernel_size, ramdisk_size, _, header_size, _, _, _, _, version = struct.unpack_from('<8s9I', image)
+        self.assertEqual((magic, ramdisk_size, header_size, version), (b'ANDROID!', 0, 1584, 4))
+        self.assertEqual(kernel_size % 4096, 0)
+        kernel = image[4096:4096 + kernel_size]
+        self.assertEqual(struct.unpack_from('<QQQ', kernel, 8), (0, kernel_size, 0xA))
+        self.assertIn(PAYLOAD, kernel)
+
 
 if __name__ == '__main__':
     unittest.main()
