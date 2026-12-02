@@ -87,6 +87,7 @@ SOC_SCHEMA = {
                  'gic_redist_size': (U64, False), 'gic_redist_stride': (U64, False), 'uart': (U64, False),
                  'ufs': (U64, False),
                  'cores': (int, True), 'core_shift': (int, True), 'small_cores': (int, False),
+                 'cpu_mpidrs': ([int], False),
                  'psci': (('smc', 'hvc'), True), 'timeout_scale': (int, False)},
     'clocks': {'gcc': (int, True), 'gcc_disp_ahb_cbcr': (int, False), 'dispcc': (int, False),
                'dispcc_mdss_gdscr': (int, False), 'dispcc_mdss_ahb_cbcr': (int, False),
@@ -1250,6 +1251,10 @@ def platforms_text(socs, boards):
                    f'.timeout_scale = {platform.get("timeout_scale", 0)}',
                    f'.small_cores = {platform.get("small_cores", 0):#x}',
                    f'.fb_base = {loader.get("fb_base", 0):#010x}']
+        mpidrs = platform.get('cpu_mpidrs')
+        if mpidrs:
+            fields.append(f'.cpu_mpidr_count = {len(mpidrs)}')
+            fields.append('.cpu_mpidrs = { ' + ', '.join(f'{m:#x}' for m in mpidrs) + ' }')
         own = board.get('storage')
         if own:
             fields.append(f'.own = {{ .type = {c_guid(own["type_guid"])}, .unique = {c_guid(own["unique_guid"])},\n'

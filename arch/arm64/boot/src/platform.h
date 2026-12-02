@@ -17,6 +17,8 @@ struct platform {
 	int core_shift;                  /* ... in this bit of MPIDR: the phone numbers them in the second affinity field */
 	uint32_t timeout_scale;          /* a kernel on several cores gets this much longer to wait for a lock, 0: as it is */
 	uint32_t small_cores;            /* a bit for each of the slower cores, by number: "small-core" in the device tree */
+	int cpu_mpidr_count;             /* optional explicit MPIDRs of XNU-capable cores (e.g. Gold-only on AMP without 16K on Silver) */
+	uint32_t cpu_mpidrs[16];
 	uint64_t fb_base;                /* the framebuffer the firmware reports (GOP): it tells this device apart */
 	/*
 	 * The one partition of the phone's storage a write may reach, named "darwin": the port's own. Its

@@ -203,6 +203,7 @@
 		uart = <0x09000000>;            // optional: a PL011 for the kernel's serial console (the emulator has one)
 		cores = <8>;                    // the cpu@ nodes
 		core-shift = <8>;               // where the core's number is in its reg: 8 for 0x000, 0x100 ..., 0 for 0, 1 ...
+		cpu-mpidrs = <0x100 0x101 0x102 0x103>; // optional: explicit MPIDRs of XNU-usable cores when not 0..cores-1 << core-shift
 		small-cores = <0x0f>;           // optional: a bit for each core of the lowest capacity-dmips-mhz
 		psci = "smc";                   // the psci node's method: "smc" or "hvc"
 		timeout-scale = <20>;           // optional: how many times longer the kernel waits for a lock; for emulators
