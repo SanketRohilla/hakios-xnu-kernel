@@ -88,9 +88,18 @@ __asm__ (
         "  msr daifset, #0xf\n"
         /* PSTATE bits the kernel may have left set. PAN in particular is fatal:
          * UEFI maps its memory as EL0-accessible, so with PAN every data access
-         * (including the exception handler's own stack push) faults. */
+         * (including the exception handler's own stack push) faults. Guard with
+         * ID_AA64MMFR1_EL1.PAN / ID_AA64MMFR2_EL1.UAO for ARMv8.0 CPUs (A73). */
+        "  mrs x9, id_aa64mmfr1_el1\n"
+        "  ubfx x9, x9, #20, #4\n"
+        "  cbz x9, 9f\n"
         "  .inst 0xd500409f\n"          /* msr PAN, #0 */
+        "9:\n"
+        "  mrs x9, id_aa64mmfr2_el1\n"
+        "  ubfx x9, x9, #4, #4\n"
+        "  cbz x9, 10f\n"
         "  .inst 0xd500407f\n"          /* msr UAO, #0 */
+        "10:\n"
         "  mrs x9, sctlr_el1\n"
         "  bic x9, x9, #0x1\n"
         "  bic x9, x9, #0x4\n"
